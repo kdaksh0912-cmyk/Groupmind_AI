@@ -1,7 +1,15 @@
 import { useEffect, useState, useRef } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { io } from "socket.io-client";
-import { ArrowLeft, Mic, MicOff, ThumbsDown, ThumbsUp } from "lucide-react";
+import {
+  ArrowLeft,
+  Mic,
+  MicOff,
+  ThumbsDown,
+  ThumbsUp,
+  Send,
+  Timer,
+} from "lucide-react";
 import VoiceVisualizer from "./VoiceVisualizer";
 
 const socket = io("http://localhost:5001");
@@ -10,8 +18,12 @@ interface DebateMeta {
   id: string;
   title: string;
   description: string;
-  debaters: number;
-  spectators: number;
+  createdBy?: string;
+  debaters?: string[];
+  spectators?: string[];
+  durationMinutes?: number;
+  createdAt?: string;
+  startedAt?: string;
 }
 
 interface DebateMessage {
@@ -24,59 +36,171 @@ interface DebateMessage {
 
 type Role = "debater_A" | "debater_B" | "spectator";
 
+const STORAGE_KEY = "groupmind_debates";
+
 const DebateRoom = () => {
   const { topicId } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
-  const debate = (location.state?.debate as DebateMeta) || null;
+
+  const initialDebate = (location.state?.debate as DebateMeta) || null;
   const initialRole: Role = location.state?.role || "spectator";
 
   const [role] = useState<Role>(initialRole);
+  const [debate, setDebate] = useState<DebateMeta | null>(initialDebate);
   const [messages, setMessages] = useState<DebateMessage[]>([]);
   const [isRecording, setIsRecording] = useState(false);
   const [transcription, setTranscription] = useState("");
+  const [textArgument, setTextArgument] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [level, setLevel] = useState(0);
+  const [timeLeft, setTimeLeft] = useState<number | null>(null);
 
-  // Audio processing refs
   const audioContextRef = useRef<AudioContext | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const recordingRef = useRef<boolean>(false);
 
-  const startRecording = async () => {
-    console.log("🎯 START RECORDING CALLED - topicId:", topicId);
-    if (!topicId) {
-      console.log("❌ No topicId - aborting");
+  const debaterCount = debate?.debaters?.length || 0;
+  const waitingForOpponent = role !== "spectator" && debaterCount < 2;
+  const debateStarted = Boolean(debate?.startedAt) && debaterCount >= 2;
+  const debateEnded = timeLeft === 0;
+
+  const getSavedDebate = (): DebateMeta | null => {
+    if (!topicId) return null;
+
+    try {
+      const savedDebates: DebateMeta[] = JSON.parse(
+        localStorage.getItem(STORAGE_KEY) || "[]"
+      );
+
+      return savedDebates.find((d) => d.id === topicId) || null;
+    } catch (error) {
+      console.error("Failed to load debate:", error);
+      return null;
+    }
+  };
+
+  const updateSavedDebate = (updatedDebate: DebateMeta) => {
+    try {
+      const savedDebates: DebateMeta[] = JSON.parse(
+        localStorage.getItem(STORAGE_KEY) || "[]"
+      );
+
+      const updatedDebates = savedDebates.map((d) =>
+        d.id === updatedDebate.id ? updatedDebate : d
+      );
+
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(updatedDebates));
+      setDebate(updatedDebate);
+    } catch (error) {
+      console.error("Failed to update debate:", error);
+    }
+  };
+
+  useEffect(() => {
+    const loadRoom = () => {
+      const savedDebate = getSavedDebate();
+
+      if (savedDebate) {
+        setDebate(savedDebate);
+      }
+    };
+
+    loadRoom();
+
+    const interval = setInterval(loadRoom, 1000);
+
+    return () => clearInterval(interval);
+  }, [topicId]);
+
+  useEffect(() => {
+    if (!debate) return;
+
+    const durationMinutes = debate.durationMinutes || 5;
+
+    if (!debate.startedAt || (debate.debaters?.length || 0) < 2) {
+      setTimeLeft(durationMinutes * 60);
+      return;
+    }
+
+    const updateTimer = () => {
+      const startTime = new Date(debate.startedAt as string).getTime();
+      const endTime = startTime + durationMinutes * 60 * 1000;
+      const remainingSeconds = Math.max(
+        0,
+        Math.ceil((endTime - Date.now()) / 1000)
+      );
+
+      setTimeLeft(remainingSeconds);
+
+      if (remainingSeconds <= 0) {
+        stopSpeaking();
+        setError("Debate time is over.");
+      }
+    };
+
+    updateTimer();
+
+    const interval = setInterval(updateTimer, 1000);
+
+    return () => clearInterval(interval);
+  }, [debate?.startedAt, debate?.durationMinutes, debate?.debaters?.length]);
+
+  const formatTime = (seconds: number | null) => {
+    if (seconds === null) return "--:--";
+
+    const minutes = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+
+    return `${minutes}:${secs.toString().padStart(2, "0")}`;
+  };
+
+  const startSpeaking = async () => {
+    if (!topicId) return;
+
+    if (waitingForOpponent) {
+      setError("Waiting for another debater to join.");
+      return;
+    }
+
+    if (debateEnded) {
+      setError("Debate time is over.");
+      return;
+    }
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setError(
+        "Microphone access is not supported. Open the app using localhost in Chrome or Edge."
+      );
       return;
     }
 
     try {
       setError(null);
-      console.log("🔧 Starting recording process...");
-      
-      // Get microphone access with optimal settings
+
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           sampleRate: 16000,
           channelCount: 1,
           echoCancellation: true,
           noiseSuppression: true,
-          autoGainControl: true
-        }
+          autoGainControl: true,
+        },
       });
 
-      console.log("🎤 Microphone access granted");
       streamRef.current = stream;
 
-      // Create audio processing context with proper sample rate
-      const audioContext = new (window.AudioContext || (window as any).webkitAudioContext)({
-        sampleRate: 16000
+      const AudioContextClass =
+        window.AudioContext || (window as any).webkitAudioContext;
+
+      const audioContext = new AudioContextClass({
+        sampleRate: 16000,
       });
+
       audioContextRef.current = audioContext;
 
-      // Resume audio context if suspended (required for Chrome)
-      if (audioContext.state === 'suspended') {
+      if (audioContext.state === "suspended") {
         await audioContext.resume();
       }
 
@@ -84,89 +208,82 @@ const DebateRoom = () => {
       const processor = audioContext.createScriptProcessor(4096, 1, 1);
       processorRef.current = processor;
 
-      console.log("🔊 Audio processing initialized");
-
-      // Process audio in real-time
       processor.onaudioprocess = (event) => {
-        // Use recordingRef to avoid stale closure issue with isRecording state
         if (!recordingRef.current) return;
-        
+
         const inputData = event.inputBuffer.getChannelData(0);
-        
-        // Calculate audio level for visualization
+
         let sum = 0;
         for (let i = 0; i < inputData.length; i++) {
           sum += Math.abs(inputData[i]);
         }
+
         const average = sum / inputData.length;
         const currentLevel = Math.min(100, average * 1000);
         setLevel(currentLevel);
 
-        console.log(`🎵 PROCESSING AUDIO: level=${currentLevel.toFixed(3)}, samples=${inputData.length}`);
-
-        // Convert Float32Array to Int16Array
         const int16Array = new Int16Array(inputData.length);
+
         for (let i = 0; i < inputData.length; i++) {
-          int16Array[i] = Math.max(-32768, Math.min(32767, inputData[i] * 32767));
+          int16Array[i] = Math.max(
+            -32768,
+            Math.min(32767, inputData[i] * 32767)
+          );
         }
 
-        console.log(`📤 EMITTING AUDIO DATA: debateId=${topicId}, samples=${int16Array.length}`);
-
-        // Send audio data to backend via Socket.IO
         socket.emit("send_audio_data", {
           debateId: topicId,
-          audioData: Array.from(int16Array)
+          audioData: Array.from(int16Array),
         });
-
-        console.log("✅ Audio data emitted successfully");
       };
 
-      // Connect audio processing chain
       source.connect(processor);
       processor.connect(audioContext.destination);
 
-      // Set recording flag (use ref to avoid stale closure in onaudioprocess)
       recordingRef.current = true;
       setIsRecording(true);
 
-      console.log("🔊 Starting speech recognition service...");
-      // Tell backend to start speech-to-text session
       socket.emit("start_speech_to_text", {
         debateId: topicId,
-        mode: "transcript" // Use "debate" for AI scoring
+        mode: "transcript",
       });
-
-      console.log("✅ Audio capture started - ready to record!");
-
     } catch (error) {
-      console.error("❌ Recording error:", error);
-      setError(`Could not access microphone: ${error instanceof Error ? error.message : 'Unknown error'}`);
+      console.error("Recording error:", error);
+      setError(
+        `Could not access microphone: ${
+          error instanceof Error ? error.message : "Unknown error"
+        }`
+      );
       setIsRecording(false);
+      recordingRef.current = false;
     }
   };
 
-  const stopRecording = () => {
-    // Stop recording flag first so the processor stops emitting
+  const stopSpeaking = () => {
     recordingRef.current = false;
     setIsRecording(false);
     setLevel(0);
 
-    // Stop audio processing
     if (processorRef.current) {
-      try { 
-        processorRef.current.disconnect(); 
-      } catch (e) {
+      try {
+        processorRef.current.disconnect();
+      } catch {
         console.log("Processor already disconnected");
       }
     }
+
     if (audioContextRef.current) {
       audioContextRef.current.close();
     }
+
     if (streamRef.current) {
-      streamRef.current.getTracks().forEach(track => track.stop());
+      streamRef.current.getTracks().forEach((track) => track.stop());
     }
 
-    // Tell backend to stop speech-to-text session
+    processorRef.current = null;
+    audioContextRef.current = null;
+    streamRef.current = null;
+
     if (topicId) {
       socket.emit("stop_speech_to_text", { debateId: topicId });
     }
@@ -179,59 +296,52 @@ const DebateRoom = () => {
   useEffect(() => {
     if (!topicId) return;
 
-    console.log(`🏠 Joining debate room: ${topicId}`);
-    console.log("🔌 Socket connected?", socket.connected);
-    console.log("🔌 Socket ID:", socket.id);
     socket.emit("join_debate", topicId);
 
     socket.on("debate_messages_update", (data: DebateMessage[]) => {
       setMessages(data);
     });
 
-    // Listen for live transcription updates from the backend
-    socket.on("live_transcript_update", (data: { text: string; speaker: string; timestamp: number; debateId: string }) => {
-      console.log("📝 TRANSCRIPT RECEIVED:", data);
-      console.log("📝 Transcript text:", data.text);
-      setTranscription(data.text);
-      setError(null); // Clear any errors when we get successful transcripts
-    });
+    socket.on(
+      "live_transcript_update",
+      (data: {
+        text: string;
+        speaker: string;
+        timestamp: number;
+        debateId: string;
+      }) => {
+        setTranscription(data.text);
+        setError(null);
+      }
+    );
 
-    // Add debugging for all Socket.IO events
-    socket.onAny((eventName, ...args) => {
-      console.log(`🔌 Socket.IO Event: ${eventName}`, args);
-    });
-
-    // Listen for speech service status
-    socket.on("speech_ready", (data: { debateId: string; mode: string }) => {
-      console.log("🎤 Speech service ready:", data);
+    socket.on("speech_ready", () => {
       setError(null);
     });
 
     socket.on("speech_error", (data: { error: string }) => {
-      console.error("❌ Speech error:", data);
       setError(data.error);
       setIsRecording(false);
+      recordingRef.current = false;
     });
 
-    socket.on("speech_disconnected", (data: { debateId: string }) => {
-      console.log("🔌 Speech service disconnected:", data);
+    socket.on("speech_disconnected", () => {
       setIsRecording(false);
+      recordingRef.current = false;
     });
 
-    // Listen for role assignment (required by the server)
     socket.on("role_assigned", (assignedRole: string) => {
-      console.log(`👤 Assigned role: ${assignedRole}`);
+      console.log(`Assigned role: ${assignedRole}`);
     });
 
-    // Socket connection status
     socket.on("connect", () => {
-      console.log("✅ Connected to Socket.IO server");
+      console.log("Connected to Socket.IO server");
     });
 
     socket.on("disconnect", () => {
-      console.log("❌ Disconnected from Socket.IO server");
       setError("Disconnected from server");
       setIsRecording(false);
+      recordingRef.current = false;
     });
 
     return () => {
@@ -244,40 +354,71 @@ const DebateRoom = () => {
       socket.off("role_assigned");
       socket.off("connect");
       socket.off("disconnect");
-      socket.offAny(); // Remove the debug listener
+      stopSpeaking();
     };
   }, [topicId]);
 
-  const handleStopSpeaking = () => {
-    if (!topicId) return;
-    
-    stopRecording();
-    
-    const text = transcription.trim();
-    if (!text) return;
+  const getAuthorName = () => {
+    if (role === "debater_A") return "Debater A";
+    if (role === "debater_B") return "Debater B";
+    return "User";
+  };
 
-    const author =
-      role === "debater_A" ? "Debater A" : role === "debater_B" ? "Debater B" : "User";
+  const sendMessageToDebate = (text: string) => {
+    if (!topicId) return;
+
+    const cleanText = text.trim();
+
+    if (!cleanText) return;
 
     const message: DebateMessage = {
       id: Date.now().toString(),
-      text,
-      author,
+      text: cleanText,
+      author: getAuthorName(),
       timestamp: Date.now(),
-      votes: 0
+      votes: 0,
     };
 
-    socket.emit("send_message", { debateId: topicId, message });
+    socket.emit("send_message", {
+      debateId: topicId,
+      message,
+    });
+  };
+
+  const handleStopSpeaking = () => {
+    stopSpeaking();
+
+    const text = transcription.trim();
+
+    if (!text) return;
+
+    sendMessageToDebate(text);
     clearTranscription();
+  };
+
+  const sendTextArgument = () => {
+    if (waitingForOpponent) {
+      setError("Waiting for another debater to join.");
+      return;
+    }
+
+    if (debateEnded) {
+      setError("Debate time is over.");
+      return;
+    }
+
+    sendMessageToDebate(textArgument);
+    setTextArgument("");
   };
 
   const voteMessage = (messageId: string, delta: 1 | -1) => {
     if (!topicId) return;
+
     socket.emit("vote_message", {
       debateId: topicId,
       messageId,
       userId: socket.id,
-      delta
+      delta,
     });
   };
 
@@ -287,6 +428,14 @@ const DebateRoom = () => {
       : role === "debater_B"
       ? "You are Debater B"
       : "You are a Spectator";
+
+  const timerStatus = waitingForOpponent
+    ? "Waiting to Start"
+    : debateEnded
+    ? "Time Over"
+    : debateStarted
+    ? "Debate Started"
+    : "Waiting to Start";
 
   return (
     <div className="min-h-screen bg-background">
@@ -298,56 +447,130 @@ const DebateRoom = () => {
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
+
           <div>
-            <h1 className="text-2xl font-bold">{debate?.title || "Live Debate"}</h1>
+            <h1 className="text-2xl font-bold">
+              {debate?.title || "Live Debate"}
+            </h1>
+
             {debate?.description && (
               <p className="text-sm text-muted-foreground mt-1">
                 {debate.description}
               </p>
             )}
+
             <p className="text-xs text-muted-foreground mt-1">{roleLabel}</p>
           </div>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-6">
-            <div className="card-base p-6 text-center">
+            <div className="card-base p-6">
+              <div className="mb-4 flex flex-wrap items-center justify-center gap-3">
+                <div className="px-4 py-2 rounded-xl bg-secondary font-semibold flex items-center gap-2">
+                  <Timer className="w-4 h-4" />
+                  Time Left: {formatTime(timeLeft)}
+                </div>
+
+                <span
+                  className={`text-sm font-medium ${
+                    debateEnded
+                      ? "text-red-600"
+                      : waitingForOpponent
+                      ? "text-yellow-600"
+                      : "text-green-600"
+                  }`}
+                >
+                  {timerStatus}
+                </span>
+              </div>
+
               {role === "spectator" ? (
-                <div className="text-muted-foreground py-6">
-                  Spectators cannot speak. Waiting for debaters...
+                <div className="text-muted-foreground py-6 text-center">
+                  Spectators can watch the debate, but cannot send arguments.
                 </div>
               ) : (
                 <>
-                  <div className="flex justify-center mb-4">
-                    {isRecording ? (
+                  {waitingForOpponent && (
+                    <div className="mb-4 p-4 rounded-xl bg-yellow-50 text-yellow-700 border border-yellow-200 text-center font-medium">
+                      Waiting for another debater to join. The timer will start
+                      when 2 debaters are inside the room.
+                    </div>
+                  )}
+
+                  {debateEnded && (
+                    <div className="mb-4 p-4 rounded-xl bg-red-50 text-red-700 border border-red-200 text-center font-medium">
+                      Debate time is over. You cannot send more arguments.
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 md:grid-cols-[1fr_auto] gap-4 items-start">
+                    <div className="space-y-3">
+                      <textarea
+                        value={textArgument}
+                        onChange={(e) => setTextArgument(e.target.value)}
+                        placeholder={
+                          waitingForOpponent
+                            ? "Waiting for another debater to join..."
+                            : "Type your debate argument here..."
+                        }
+                        disabled={waitingForOpponent || debateEnded}
+                        className="input-base min-h-[150px] resize-none"
+                      />
+
                       <button
-                        onClick={handleStopSpeaking}
-                        className="px-6 py-3 rounded-xl bg-red-500 text-white flex items-center gap-2"
+                        onClick={sendTextArgument}
+                        disabled={
+                          waitingForOpponent ||
+                          debateEnded ||
+                          !textArgument.trim()
+                        }
+                        className="btn-primary w-full py-3 flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                       >
-                        <MicOff className="w-5 h-5" />
-                        Stop Speaking
+                        <Send className="w-4 h-4" />
+                        Send Text Argument
                       </button>
-                    ) : (
+                    </div>
+
+                    <div className="flex flex-col items-center gap-4">
                       <button
-                        onClick={startRecording}
-                        className="px-6 py-3 rounded-xl bg-primary text-primary-foreground flex items-center gap-2"
+                        onClick={
+                          isRecording ? handleStopSpeaking : startSpeaking
+                        }
+                        disabled={waitingForOpponent || debateEnded}
+                        className="px-6 py-3 rounded-xl bg-primary text-primary-foreground flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
                       >
-                        <Mic className="w-5 h-5" />
-                        Start Speaking
+                        {waitingForOpponent ? (
+                          <>
+                            <Mic className="w-5 h-5" />
+                            Waiting
+                          </>
+                        ) : isRecording ? (
+                          <>
+                            <MicOff className="w-5 h-5" />
+                            Stop Speech
+                          </>
+                        ) : (
+                          <>
+                            <Mic className="w-5 h-5" />
+                            Speech to Text
+                          </>
+                        )}
                       </button>
-                    )}
+
+                      <VoiceVisualizer level={level} active={isRecording} />
+                    </div>
                   </div>
 
-                  <div className="flex justify-center mb-4">
-                    <VoiceVisualizer level={level} active={isRecording} />
-                  </div>
-
-                  <div className="min-h-[80px] p-4 bg-secondary rounded-lg text-left text-sm">
-                    {transcription || "Start speaking to generate live transcription..."}
+                  <div className="mt-4 min-h-[80px] p-4 bg-secondary rounded-lg text-left text-sm">
+                    {transcription ||
+                      "Speech transcription will appear here..."}
                   </div>
 
                   {error && (
-                    <div className="text-red-500 mt-2 text-sm">{error}</div>
+                    <div className="text-red-500 mt-2 text-sm text-center">
+                      {error}
+                    </div>
                   )}
                 </>
               )}
@@ -356,11 +579,14 @@ const DebateRoom = () => {
 
           <div className="card-base p-4 max-h-[70vh] overflow-y-auto">
             <h2 className="text-lg font-bold mb-3">Debate Transcript</h2>
+
             {messages.length === 0 && (
               <p className="text-muted-foreground text-sm">
-                No arguments yet. Once debaters speak, transcripts will appear here.
+                No arguments yet. Once debaters speak or type, transcripts will
+                appear here.
               </p>
             )}
+
             <div className="space-y-3">
               {messages.map((msg) => (
                 <div key={msg.id} className="p-3 rounded-lg bg-secondary">
@@ -369,6 +595,7 @@ const DebateRoom = () => {
                       {msg.author} •{" "}
                       {new Date(msg.timestamp).toLocaleTimeString()}
                     </span>
+
                     <div className="flex items-center gap-2">
                       <button
                         onClick={() => voteMessage(msg.id, 1)}
@@ -376,9 +603,11 @@ const DebateRoom = () => {
                       >
                         <ThumbsUp className="w-4 h-4" />
                       </button>
+
                       <span className="text-sm font-semibold w-6 text-center">
                         {msg.votes}
                       </span>
+
                       <button
                         onClick={() => voteMessage(msg.id, -1)}
                         className="p-1 rounded bg-destructive/10"
@@ -387,6 +616,7 @@ const DebateRoom = () => {
                       </button>
                     </div>
                   </div>
+
                   <p className="text-sm">{msg.text}</p>
                 </div>
               ))}

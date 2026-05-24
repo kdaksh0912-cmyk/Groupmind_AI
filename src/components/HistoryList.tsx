@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Calendar, Trophy, XCircle, Target, ChevronRight } from "lucide-react";
 import HistoryDetail from "./HistoryDetail";
+import { getCurrentUser } from "@/lib/authService";
 
 interface DebateHistory {
   id: string;
@@ -20,83 +21,93 @@ interface DebateHistory {
     tone: number;
     persuasiveness: number;
   };
+  userEmail?: string;
 }
 
-const mockHistory: DebateHistory[] = [
-  {
-    id: "1",
-    topic: "Should AI be regulated by governments?",
-    date: "2024-01-15",
-    result: "Won",
-    opponent: "Team Alpha",
-    finalScore: 85,
-    rounds: [
-      { name: "Opening", scoreA: 82, scoreB: 75 },
-      { name: "Rebuttal", scoreA: 88, scoreB: 80 },
-      { name: "Closing", scoreA: 85, scoreB: 78 },
-    ],
-    aiScores: { logic: 88, evidence: 82, tone: 90, persuasiveness: 85 },
-  },
-  {
-    id: "2",
-    topic: "Is social media beneficial for society?",
-    date: "2024-01-12",
-    result: "Lost",
-    opponent: "Team Beta",
-    finalScore: 72,
-    rounds: [
-      { name: "Opening", scoreA: 70, scoreB: 78 },
-      { name: "Rebuttal", scoreA: 74, scoreB: 82 },
-      { name: "Closing", scoreA: 72, scoreB: 80 },
-    ],
-    aiScores: { logic: 75, evidence: 70, tone: 78, persuasiveness: 72 },
-  },
-  {
-    id: "3",
-    topic: "Should college education be free?",
-    date: "2024-01-10",
-    result: "Won",
-    opponent: "Team Gamma",
-    finalScore: 91,
-    rounds: [
-      { name: "Opening", scoreA: 90, scoreB: 82 },
-      { name: "Rebuttal", scoreA: 92, scoreB: 78 },
-      { name: "Closing", scoreA: 91, scoreB: 80 },
-    ],
-    aiScores: { logic: 92, evidence: 90, tone: 88, persuasiveness: 94 },
-  },
-  {
-    id: "4",
-    topic: "Remote work vs. Office work",
-    date: "2024-01-08",
-    result: "Practice",
-    opponent: "Solo Practice",
-    finalScore: 78,
-    rounds: [
-      { name: "Opening", scoreA: 76, scoreB: 0 },
-      { name: "Rebuttal", scoreA: 80, scoreB: 0 },
-      { name: "Closing", scoreA: 78, scoreB: 0 },
-    ],
-    aiScores: { logic: 80, evidence: 75, tone: 82, persuasiveness: 76 },
-  },
-  {
-    id: "5",
-    topic: "Climate change: Individual vs. Corporate responsibility",
-    date: "2024-01-05",
-    result: "Won",
-    opponent: "Team Delta",
-    finalScore: 88,
-    rounds: [
-      { name: "Opening", scoreA: 86, scoreB: 80 },
-      { name: "Rebuttal", scoreA: 90, scoreB: 82 },
-      { name: "Closing", scoreA: 88, scoreB: 78 },
-    ],
-    aiScores: { logic: 90, evidence: 88, tone: 85, persuasiveness: 89 },
-  },
-];
+interface StoredDebate {
+  id: string;
+  title: string;
+  description: string;
+  createdBy: string;
+  debaters: string[];
+  spectators: string[];
+  createdAt?: string;
+}
 
 const HistoryList = () => {
-  const [selectedDebate, setSelectedDebate] = useState<DebateHistory | null>(null);
+  const [selectedDebate, setSelectedDebate] = useState<DebateHistory | null>(
+    null
+  );
+  const [history, setHistory] = useState<DebateHistory[]>([]);
+
+  const currentUser = getCurrentUser();
+  const userEmail = currentUser?.email || "";
+
+  useEffect(() => {
+    const savedHistory: DebateHistory[] = JSON.parse(
+      localStorage.getItem(`history_${userEmail}`) || "[]"
+    );
+
+    const savedRooms: StoredDebate[] = JSON.parse(
+      localStorage.getItem("groupmind_debates") || "[]"
+    );
+
+    const userRooms = savedRooms.filter(
+      (room) =>
+        room.createdBy === userEmail ||
+        room.debaters.includes(userEmail) ||
+        room.spectators.includes(userEmail)
+    );
+
+    const roomHistory: DebateHistory[] = userRooms.map((room) => {
+      const isCreator = room.createdBy === userEmail;
+      const isDebater = room.debaters.includes(userEmail);
+
+      return {
+        id: room.id,
+        topic: room.title,
+        date: room.createdAt || new Date(Number(room.id)).toISOString(),
+        result: isDebater ? "Practice" : "Practice",
+        opponent:
+          room.debaters.length >= 2
+            ? "Another Debater"
+            : isCreator
+            ? "Waiting for opponent"
+            : "Spectator Mode",
+        finalScore: 0,
+        rounds: [
+          { name: "Opening", scoreA: 0, scoreB: 0 },
+          { name: "Rebuttal", scoreA: 0, scoreB: 0 },
+          { name: "Closing", scoreA: 0, scoreB: 0 },
+        ],
+        aiScores: {
+          logic: 0,
+          evidence: 0,
+          tone: 0,
+          persuasiveness: 0,
+        },
+        userEmail,
+      };
+    });
+
+    const combinedHistory = [...savedHistory];
+
+    roomHistory.forEach((roomItem) => {
+      const alreadyExists = combinedHistory.some(
+        (item) => item.id === roomItem.id
+      );
+
+      if (!alreadyExists) {
+        combinedHistory.push(roomItem);
+      }
+    });
+
+    combinedHistory.sort(
+      (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
+    );
+
+    setHistory(combinedHistory);
+  }, [userEmail]);
 
   const getResultIcon = (result: string) => {
     switch (result) {
@@ -121,12 +132,33 @@ const HistoryList = () => {
   };
 
   const formatDate = (dateString: string) => {
-    return new Date(dateString).toLocaleDateString("en-US", {
+    const parsedDate = new Date(dateString);
+
+    if (Number.isNaN(parsedDate.getTime())) {
+      return "Unknown date";
+    }
+
+    return parsedDate.toLocaleDateString("en-US", {
       month: "short",
       day: "numeric",
       year: "numeric",
     });
   };
+
+  const totalDebates = history.length;
+  const wins = history.filter((d) => d.result === "Won").length;
+  const completedDebates = history.filter((d) => d.result !== "Practice").length;
+
+  const winRate =
+    completedDebates > 0 ? Math.round((wins / completedDebates) * 100) : 0;
+
+  const avgScore =
+    history.length > 0
+      ? Math.round(
+          history.reduce((acc, debate) => acc + debate.finalScore, 0) /
+            history.length
+        )
+      : 0;
 
   if (selectedDebate) {
     return (
@@ -143,19 +175,27 @@ const HistoryList = () => {
         {/* Header */}
         <div className="mb-8 animate-fade-in">
           <h1 className="font-display text-3xl font-bold">Debate History</h1>
-          <p className="text-muted-foreground mt-1">Review your past debates and performance</p>
+          <p className="text-muted-foreground mt-1">
+            Review your past debates and performance
+          </p>
         </div>
 
         {/* Stats Summary */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-8">
           {[
-            { label: "Total Debates", value: mockHistory.length },
-            { label: "Wins", value: mockHistory.filter((d) => d.result === "Won").length },
-            { label: "Win Rate", value: `${Math.round((mockHistory.filter((d) => d.result === "Won").length / mockHistory.filter((d) => d.result !== "Practice").length) * 100)}%` },
-            { label: "Avg Score", value: Math.round(mockHistory.reduce((acc, d) => acc + d.finalScore, 0) / mockHistory.length) },
+            { label: "Total Debates", value: totalDebates },
+            { label: "Wins", value: wins },
+            { label: "Win Rate", value: `${winRate}%` },
+            { label: "Avg Score", value: avgScore },
           ].map((stat, index) => (
-            <div key={stat.label} className="card-base p-4 text-center animate-slide-up" style={{ animationDelay: `${index * 0.1}s` }}>
-              <p className="text-2xl font-display font-bold gradient-text">{stat.value}</p>
+            <div
+              key={stat.label}
+              className="card-base p-4 text-center animate-slide-up"
+              style={{ animationDelay: `${index * 0.1}s` }}
+            >
+              <p className="text-2xl font-display font-bold gradient-text">
+                {stat.value}
+              </p>
               <p className="text-sm text-muted-foreground">{stat.label}</p>
             </div>
           ))}
@@ -167,35 +207,50 @@ const HistoryList = () => {
             <h2 className="font-display font-semibold">Past Debates</h2>
           </div>
 
-          <div className="divide-y divide-border">
-            {mockHistory.map((debate, index) => (
-              <button
-                key={debate.id}
-                onClick={() => setSelectedDebate(debate)}
-                className="w-full flex items-center gap-4 p-4 text-left transition-colors hover:bg-secondary/50 animate-fade-in"
-                style={{ animationDelay: `${index * 0.05}s` }}
-              >
-                <div className="flex-1 min-w-0">
-                  <h3 className="font-semibold truncate mb-1">{debate.topic}</h3>
-                  <div className="flex items-center gap-3 text-sm text-muted-foreground">
-                    <span className="flex items-center gap-1">
-                      <Calendar className="w-3.5 h-3.5" />
-                      {formatDate(debate.date)}
-                    </span>
-                    <span>vs {debate.opponent}</span>
-                  </div>
-                </div>
+          {history.length === 0 ? (
+            <div className="p-8 text-center text-muted-foreground">
+              No debate history yet. Create or join a debate to see it here.
+            </div>
+          ) : (
+            <div className="divide-y divide-border">
+              {history.map((debate, index) => (
+                <button
+                  key={debate.id}
+                  onClick={() => setSelectedDebate(debate)}
+                  className="w-full flex items-center gap-4 p-4 text-left transition-colors hover:bg-secondary/50 animate-fade-in"
+                  style={{ animationDelay: `${index * 0.05}s` }}
+                >
+                  <div className="flex-1 min-w-0">
+                    <h3 className="font-semibold truncate mb-1">
+                      {debate.topic}
+                    </h3>
 
-                <div className="flex items-center gap-3">
-                  <div className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-sm font-medium border ${getResultStyle(debate.result)}`}>
-                    {getResultIcon(debate.result)}
-                    {debate.result}
+                    <div className="flex items-center gap-3 text-sm text-muted-foreground">
+                      <span className="flex items-center gap-1">
+                        <Calendar className="w-3.5 h-3.5" />
+                        {formatDate(debate.date)}
+                      </span>
+
+                      <span>vs {debate.opponent}</span>
+                    </div>
                   </div>
-                  <ChevronRight className="w-5 h-5 text-muted-foreground" />
-                </div>
-              </button>
-            ))}
-          </div>
+
+                  <div className="flex items-center gap-3">
+                    <div
+                      className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-sm font-medium border ${getResultStyle(
+                        debate.result
+                      )}`}
+                    >
+                      {getResultIcon(debate.result)}
+                      {debate.result}
+                    </div>
+
+                    <ChevronRight className="w-5 h-5 text-muted-foreground" />
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </div>
