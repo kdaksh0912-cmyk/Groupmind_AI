@@ -9,10 +9,26 @@ import {
   ThumbsUp,
   Send,
   Timer,
+  LogOut,
+  Square,
+  Users,
+  Eye,
+  Crown,
+  Copy,
+  Radio,
+  MessageSquare,
+  AlertCircle,
+  Activity,
 } from "lucide-react";
 import VoiceVisualizer from "./VoiceVisualizer";
+import { getCurrentUser } from "@/lib/authService";
 
-const socket = io("http://localhost:5001");
+const SOCKET_URL =
+  window.location.hostname === "localhost"
+    ? "http://localhost:5001"
+    : `http://${window.location.hostname}:5001`;
+
+const socket = io(SOCKET_URL);
 
 interface DebateMeta {
   id: string;
@@ -36,8 +52,6 @@ interface DebateMessage {
 
 type Role = "debater_A" | "debater_B" | "spectator";
 
-const STORAGE_KEY = "groupmind_debates";
-
 const DebateRoom = () => {
   const { topicId } = useParams();
   const navigate = useNavigate();
@@ -51,101 +65,42 @@ const DebateRoom = () => {
   const [messages, setMessages] = useState<DebateMessage[]>([]);
   const [isRecording, setIsRecording] = useState(false);
   const [transcription, setTranscription] = useState("");
+  const [speechBuffer, setSpeechBuffer] = useState("");
   const [textArgument, setTextArgument] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [level, setLevel] = useState(0);
   const [timeLeft, setTimeLeft] = useState<number | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [statusBanner, setStatusBanner] = useState<{
+    type: "info" | "success" | "danger";
+    message: string;
+  } | null>(null);
 
   const audioContextRef = useRef<AudioContext | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const recordingRef = useRef<boolean>(false);
+  const bannerTimeoutRef = useRef<number | null>(null);
 
-  const debaterCount = debate?.debaters?.length || 0;
-  const waitingForOpponent = role !== "spectator" && debaterCount < 2;
+  const currentUser = getCurrentUser();
+  const userEmail = currentUser?.email || "";
+
+  const debaters = debate?.debaters || [];
+  const spectators = debate?.spectators || [];
+  const debaterCount = debaters.length;
+
+  const isCreator = debate?.createdBy === userEmail;
+  const isDebater = role !== "spectator";
+  const waitingForOpponent = isDebater && debaterCount < 2;
   const debateStarted = Boolean(debate?.startedAt) && debaterCount >= 2;
   const debateEnded = timeLeft === 0;
 
-  const getSavedDebate = (): DebateMeta | null => {
-    if (!topicId) return null;
-
-    try {
-      const savedDebates: DebateMeta[] = JSON.parse(
-        localStorage.getItem(STORAGE_KEY) || "[]"
-      );
-
-      return savedDebates.find((d) => d.id === topicId) || null;
-    } catch (error) {
-      console.error("Failed to load debate:", error);
-      return null;
-    }
-  };
-
-  const updateSavedDebate = (updatedDebate: DebateMeta) => {
-    try {
-      const savedDebates: DebateMeta[] = JSON.parse(
-        localStorage.getItem(STORAGE_KEY) || "[]"
-      );
-
-      const updatedDebates = savedDebates.map((d) =>
-        d.id === updatedDebate.id ? updatedDebate : d
-      );
-
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(updatedDebates));
-      setDebate(updatedDebate);
-    } catch (error) {
-      console.error("Failed to update debate:", error);
-    }
-  };
-
-  useEffect(() => {
-    const loadRoom = () => {
-      const savedDebate = getSavedDebate();
-
-      if (savedDebate) {
-        setDebate(savedDebate);
-      }
-    };
-
-    loadRoom();
-
-    const interval = setInterval(loadRoom, 1000);
-
-    return () => clearInterval(interval);
-  }, [topicId]);
-
-  useEffect(() => {
-    if (!debate) return;
-
-    const durationMinutes = debate.durationMinutes || 5;
-
-    if (!debate.startedAt || (debate.debaters?.length || 0) < 2) {
-      setTimeLeft(durationMinutes * 60);
-      return;
-    }
-
-    const updateTimer = () => {
-      const startTime = new Date(debate.startedAt as string).getTime();
-      const endTime = startTime + durationMinutes * 60 * 1000;
-      const remainingSeconds = Math.max(
-        0,
-        Math.ceil((endTime - Date.now()) / 1000)
-      );
-
-      setTimeLeft(remainingSeconds);
-
-      if (remainingSeconds <= 0) {
-        stopSpeaking();
-        setError("Debate time is over.");
-      }
-    };
-
-    updateTimer();
-
-    const interval = setInterval(updateTimer, 1000);
-
-    return () => clearInterval(interval);
-  }, [debate?.startedAt, debate?.durationMinutes, debate?.debaters?.length]);
+  const currentUserDebaterLabel =
+    role === "debater_A"
+      ? "Debater A"
+      : role === "debater_B"
+      ? "Debater B"
+      : "Spectator";
 
   const formatTime = (seconds: number | null) => {
     if (seconds === null) return "--:--";
@@ -154,6 +109,180 @@ const DebateRoom = () => {
     const secs = seconds % 60;
 
     return `${minutes}:${secs.toString().padStart(2, "0")}`;
+  };
+
+  const timerStatus = waitingForOpponent
+    ? "Waiting to Start"
+    : debateEnded
+    ? "Time Over"
+    : debateStarted
+    ? "Live Debate"
+    : "Waiting to Start";
+
+  const getTimerStyle = () => {
+    if (debateEnded) return "bg-red-100 text-red-700 border-red-200";
+    if (waitingForOpponent) return "bg-yellow-100 text-yellow-700 border-yellow-200";
+    if (timeLeft !== null && timeLeft <= 30) {
+      return "bg-red-100 text-red-700 border-red-200";
+    }
+    return "bg-green-100 text-green-700 border-green-200";
+  };
+
+  const getStatusStyle = () => {
+    if (debateEnded) return "bg-red-100 text-red-700 border-red-200";
+    if (waitingForOpponent) return "bg-yellow-100 text-yellow-700 border-yellow-200";
+    return "bg-green-100 text-green-700 border-green-200";
+  };
+
+  const stopSpeaking = () => {
+    recordingRef.current = false;
+    setIsRecording(false);
+    setLevel(0);
+
+    if (processorRef.current) {
+      try {
+        processorRef.current.disconnect();
+      } catch {
+        console.log("Processor already disconnected");
+      }
+    }
+
+    if (audioContextRef.current) {
+      audioContextRef.current.close();
+    }
+
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+    }
+
+    processorRef.current = null;
+    audioContextRef.current = null;
+    streamRef.current = null;
+
+    if (topicId) {
+      socket.emit("stop_speech_to_text", { debateId: topicId });
+    }
+  };
+
+  const clearTranscription = () => {
+    setTranscription("");
+    setSpeechBuffer("");
+  };
+
+  const showStatusBanner = (
+    message: string,
+    type: "info" | "success" | "danger" = "info"
+  ) => {
+    setStatusBanner({ message, type });
+
+    if (bannerTimeoutRef.current) {
+      clearTimeout(bannerTimeoutRef.current);
+    }
+
+    bannerTimeoutRef.current = window.setTimeout(() => {
+      setStatusBanner(null);
+      navigate("/dashboard");
+    }, 1500);
+  };
+
+  const saveDebateToHistory = (
+    endedDebate: DebateMeta,
+    finalMessages: DebateMessage[]
+  ) => {
+    if (!userEmail) return;
+
+    const wasInvolved =
+      endedDebate.createdBy === userEmail ||
+      endedDebate.debaters?.includes(userEmail) ||
+      endedDebate.spectators?.includes(userEmail);
+
+    if (!wasInvolved) return;
+
+    const historyKey = `history_${userEmail}`;
+    const savedHistory = JSON.parse(localStorage.getItem(historyKey) || "[]");
+
+    const alreadyExists = savedHistory.some(
+      (item: { id: string }) => item.id === endedDebate.id
+    );
+
+    if (alreadyExists) return;
+
+    const historyItem = {
+      id: endedDebate.id,
+      topic: endedDebate.title,
+      date: new Date().toISOString(),
+      result: "Practice",
+      opponent:
+        endedDebate.debaters && endedDebate.debaters.length >= 2
+          ? "Another Debater"
+          : "No opponent",
+      finalScore: finalMessages.reduce(
+        (total, msg) => total + (msg.votes || 0),
+        0
+      ),
+      rounds: [
+        { name: "Opening", scoreA: 0, scoreB: 0 },
+        { name: "Rebuttal", scoreA: 0, scoreB: 0 },
+        { name: "Closing", scoreA: 0, scoreB: 0 },
+      ],
+      aiScores: {
+        logic: 0,
+        evidence: 0,
+        tone: 0,
+        persuasiveness: 0,
+      },
+      userEmail,
+    };
+
+    localStorage.setItem(
+      historyKey,
+      JSON.stringify([historyItem, ...savedHistory])
+    );
+  };
+
+  const copyRoomLink = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setCopied(true);
+
+      window.setTimeout(() => {
+        setCopied(false);
+      }, 1500);
+    } catch {
+      alert("Could not copy link.");
+    }
+  };
+
+  const endDebate = () => {
+    if (!topicId || !isCreator) return;
+
+    const confirmEnd = window.confirm(
+      "Are you sure you want to end this debate for everyone?"
+    );
+
+    if (!confirmEnd) return;
+
+    socket.emit("end_debate", {
+      debateId: topicId,
+      userEmail,
+    });
+  };
+
+  const leaveRoom = () => {
+    if (!topicId || !isDebater) return;
+
+    const confirmLeave = window.confirm(
+      "Are you sure you want to leave this debate room?"
+    );
+
+    if (!confirmLeave) return;
+
+    stopSpeaking();
+
+    socket.emit("leave_debate_as_debater", {
+      debateId: topicId,
+      userEmail,
+    });
   };
 
   const startSpeaking = async () => {
@@ -178,6 +307,8 @@ const DebateRoom = () => {
 
     try {
       setError(null);
+      setTranscription("");
+      setSpeechBuffer("");
 
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -259,44 +390,45 @@ const DebateRoom = () => {
     }
   };
 
-  const stopSpeaking = () => {
-    recordingRef.current = false;
-    setIsRecording(false);
-    setLevel(0);
+  useEffect(() => {
+    if (!debate) return;
 
-    if (processorRef.current) {
-      try {
-        processorRef.current.disconnect();
-      } catch {
-        console.log("Processor already disconnected");
+    const durationMinutes = debate.durationMinutes || 5;
+
+    if (!debate.startedAt || debaterCount < 2) {
+      setTimeLeft(durationMinutes * 60);
+      return;
+    }
+
+    const updateTimer = () => {
+      const startTime = new Date(debate.startedAt as string).getTime();
+      const endTime = startTime + durationMinutes * 60 * 1000;
+
+      const remainingSeconds = Math.max(
+        0,
+        Math.ceil((endTime - Date.now()) / 1000)
+      );
+
+      setTimeLeft(remainingSeconds);
+
+      if (remainingSeconds <= 0) {
+        stopSpeaking();
+        setError("Debate time is over.");
       }
-    }
+    };
 
-    if (audioContextRef.current) {
-      audioContextRef.current.close();
-    }
+    updateTimer();
 
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
-    }
+    const interval = setInterval(updateTimer, 1000);
 
-    processorRef.current = null;
-    audioContextRef.current = null;
-    streamRef.current = null;
-
-    if (topicId) {
-      socket.emit("stop_speech_to_text", { debateId: topicId });
-    }
-  };
-
-  const clearTranscription = () => {
-    setTranscription("");
-  };
+    return () => clearInterval(interval);
+  }, [debate?.startedAt, debate?.durationMinutes, debaterCount]);
 
   useEffect(() => {
     if (!topicId) return;
 
     socket.emit("join_debate", topicId);
+    socket.emit("get_debates");
 
     socket.on("debate_messages_update", (data: DebateMessage[]) => {
       setMessages(data);
@@ -310,7 +442,24 @@ const DebateRoom = () => {
         timestamp: number;
         debateId: string;
       }) => {
-        setTranscription(data.text);
+        const newText = data.text.trim();
+
+        if (!newText) return;
+
+        setTranscription(newText);
+
+        setSpeechBuffer((previous) => {
+          if (!previous.trim()) {
+            return newText;
+          }
+
+          if (previous.trim().endsWith(newText)) {
+            return previous;
+          }
+
+          return `${previous.trim()} ${newText}`;
+        });
+
         setError(null);
       }
     );
@@ -330,33 +479,74 @@ const DebateRoom = () => {
       recordingRef.current = false;
     });
 
-    socket.on("role_assigned", (assignedRole: string) => {
-      console.log(`Assigned role: ${assignedRole}`);
+    socket.on("debates_update", (updatedDebates: DebateMeta[]) => {
+      const updatedRoom = updatedDebates.find((item) => item.id === topicId);
+
+      if (updatedRoom) {
+        setDebate(updatedRoom);
+      }
     });
 
-    socket.on("connect", () => {
-      console.log("Connected to Socket.IO server");
+    socket.on(
+      "debate_ended",
+      (data: {
+        debate: DebateMeta;
+        messages: DebateMessage[];
+        reason: "manual" | "timeout";
+      }) => {
+        saveDebateToHistory(data.debate, data.messages || []);
+        stopSpeaking();
+
+        if (data.reason === "timeout") {
+          showStatusBanner(
+            "Debate time is over. This debate was saved to history.",
+            "danger"
+          );
+        } else {
+          showStatusBanner(
+            "Debate ended. This debate was saved to history.",
+            "success"
+          );
+        }
+      }
+    );
+
+    socket.on("left_debate", () => {
+      stopSpeaking();
+      showStatusBanner("You left the debate room.", "info");
+    });
+
+    socket.on("room_error", (message: string) => {
+      alert(message);
     });
 
     socket.on("disconnect", () => {
-      setError("Disconnected from server");
+      setError("Disconnected from server.");
       setIsRecording(false);
       recordingRef.current = false;
     });
 
     return () => {
       socket.emit("leave_debate", topicId);
+
       socket.off("debate_messages_update");
       socket.off("live_transcript_update");
       socket.off("speech_ready");
       socket.off("speech_error");
       socket.off("speech_disconnected");
-      socket.off("role_assigned");
-      socket.off("connect");
+      socket.off("debates_update");
+      socket.off("debate_ended");
+      socket.off("left_debate");
+      socket.off("room_error");
       socket.off("disconnect");
+
+      if (bannerTimeoutRef.current) {
+        clearTimeout(bannerTimeoutRef.current);
+      }
+
       stopSpeaking();
     };
-  }, [topicId]);
+  }, [navigate, topicId]);
 
   const getAuthorName = () => {
     if (role === "debater_A") return "Debater A";
@@ -388,7 +578,7 @@ const DebateRoom = () => {
   const handleStopSpeaking = () => {
     stopSpeaking();
 
-    const text = transcription.trim();
+    const text = speechBuffer.trim() || transcription.trim();
 
     if (!text) return;
 
@@ -422,72 +612,172 @@ const DebateRoom = () => {
     });
   };
 
-  const roleLabel =
-    role === "debater_A"
-      ? "You are Debater A"
-      : role === "debater_B"
-      ? "You are Debater B"
-      : "You are a Spectator";
-
-  const timerStatus = waitingForOpponent
-    ? "Waiting to Start"
-    : debateEnded
-    ? "Time Over"
-    : debateStarted
-    ? "Debate Started"
-    : "Waiting to Start";
-
   return (
     <div className="min-h-screen bg-background">
       <div className="max-w-7xl mx-auto px-4 py-6">
-        <div className="flex items-center gap-3 mb-6">
-          <button
-            onClick={() => navigate("/dashboard")}
-            className="p-2 rounded-lg bg-secondary hover:bg-secondary/80"
+        {statusBanner && (
+          <div
+            className={`mb-4 rounded-xl border px-4 py-3 text-sm font-medium ${
+              statusBanner.type === "danger"
+                ? "border-red-200 bg-red-50 text-red-700"
+                : statusBanner.type === "success"
+                ? "border-green-200 bg-green-50 text-green-700"
+                : "border-blue-200 bg-blue-50 text-blue-700"
+            }`}
           >
-            <ArrowLeft className="w-5 h-5" />
-          </button>
+            {statusBanner.message}
+          </div>
+        )}
 
-          <div>
-            <h1 className="text-2xl font-bold">
-              {debate?.title || "Live Debate"}
-            </h1>
+        <div className="rounded-3xl border border-border bg-gradient-to-br from-primary/10 via-background to-secondary/40 p-6 mb-6 shadow-sm">
+          <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-5">
+            <div className="flex items-start gap-4">
+              <button
+                onClick={() => navigate("/dashboard")}
+                className="p-2.5 rounded-xl bg-background border border-border hover:bg-secondary transition"
+              >
+                <ArrowLeft className="w-5 h-5" />
+              </button>
 
-            {debate?.description && (
-              <p className="text-sm text-muted-foreground mt-1">
-                {debate.description}
-              </p>
-            )}
+              <div>
+                <div className="flex flex-wrap items-center gap-2 mb-2">
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border ${getStatusStyle()}`}
+                  >
+                    <Radio size={13} />
+                    {timerStatus}
+                  </span>
 
-            <p className="text-xs text-muted-foreground mt-1">{roleLabel}</p>
+                  {isCreator && (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-primary/10 text-primary border border-primary/20">
+                      <Crown size={13} />
+                      Creator
+                    </span>
+                  )}
+
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-secondary text-secondary-foreground border border-border">
+                    {role === "spectator" ? <Eye size={13} /> : <Users size={13} />}
+                    {currentUserDebaterLabel}
+                  </span>
+                </div>
+
+                <h1 className="text-2xl md:text-3xl font-bold">
+                  {debate?.title || "Live Debate"}
+                </h1>
+
+                <p className="text-sm text-muted-foreground mt-1 max-w-3xl">
+                  {debate?.description || "Live 1v1 AI debate room"}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={copyRoomLink}
+                className="px-4 py-2 rounded-xl bg-background border border-border hover:bg-secondary font-semibold flex items-center gap-2 transition"
+              >
+                <Copy className="w-4 h-4" />
+                {copied ? "Copied" : "Copy Link"}
+              </button>
+
+              {isCreator && (
+                <button
+                  onClick={endDebate}
+                  className="px-4 py-2 rounded-xl bg-red-600 text-white hover:bg-red-700 font-semibold flex items-center gap-2 transition"
+                >
+                  <Square className="w-4 h-4" />
+                  End Debate
+                </button>
+              )}
+
+              {isDebater && (
+                <button
+                  onClick={leaveRoom}
+                  className="px-4 py-2 rounded-xl bg-secondary hover:bg-secondary/80 font-semibold flex items-center gap-2 transition"
+                >
+                  <LogOut className="w-4 h-4" />
+                  Leave Room
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-2 space-y-6">
-            <div className="card-base p-6">
-              <div className="mb-4 flex flex-wrap items-center justify-center gap-3">
-                <div className="px-4 py-2 rounded-xl bg-secondary font-semibold flex items-center gap-2">
-                  <Timer className="w-4 h-4" />
-                  Time Left: {formatTime(timeLeft)}
-                </div>
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+          <div className="card-base p-4">
+            <p className="text-sm text-muted-foreground mb-1">Timer</p>
+            <div
+              className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border font-bold ${getTimerStyle()}`}
+            >
+              <Timer className="w-4 h-4" />
+              {formatTime(timeLeft)}
+            </div>
+          </div>
 
-                <span
-                  className={`text-sm font-medium ${
-                    debateEnded
-                      ? "text-red-600"
-                      : waitingForOpponent
-                      ? "text-yellow-600"
-                      : "text-green-600"
-                  }`}
-                >
-                  {timerStatus}
-                </span>
+          <div className="card-base p-4">
+            <p className="text-sm text-muted-foreground mb-1">Debaters</p>
+            <p className="text-2xl font-bold">{debaterCount}/2</p>
+          </div>
+
+          <div className="card-base p-4">
+            <p className="text-sm text-muted-foreground mb-1">Spectators</p>
+            <p className="text-2xl font-bold">{spectators.length}</p>
+          </div>
+
+          <div className="card-base p-4">
+            <p className="text-sm text-muted-foreground mb-1">Arguments</p>
+            <p className="text-2xl font-bold">{messages.length}</p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+          <div className="xl:col-span-2 space-y-6">
+            <div className="grid md:grid-cols-2 gap-4">
+              <div className="card-base p-5">
+                <div className="flex items-center justify-between mb-2">
+                  <h3 className="font-bold">Debater A</h3>
+                  <span className="text-xs px-2 py-1 rounded-full bg-primary/10 text-primary">
+                    {debaters[0] ? "Joined" : "Empty"}
+                  </span>
+                </div>
+                <p className="text-sm text-muted-foreground truncate">
+                  {debaters[0] || "Waiting for first debater"}
+                </p>
+              </div>
+
+              <div className="card-base p-5">
+                <div className="flex items-center justify-between mb-2">
+                  <h3 className="font-bold">Debater B</h3>
+                  <span
+                    className={`text-xs px-2 py-1 rounded-full ${
+                      debaters[1]
+                        ? "bg-primary/10 text-primary"
+                        : "bg-yellow-100 text-yellow-700"
+                    }`}
+                  >
+                    {debaters[1] ? "Joined" : "Waiting"}
+                  </span>
+                </div>
+                <p className="text-sm text-muted-foreground truncate">
+                  {debaters[1] || "Waiting for second debater"}
+                </p>
+              </div>
+            </div>
+
+            <div className="card-base p-6">
+              <div className="flex items-center gap-2 mb-5">
+                <MessageSquare className="w-5 h-5 text-primary" />
+                <h2 className="text-xl font-bold">Argument Panel</h2>
               </div>
 
               {role === "spectator" ? (
-                <div className="text-muted-foreground py-6 text-center">
-                  Spectators can watch the debate, but cannot send arguments.
+                <div className="rounded-2xl border border-border bg-secondary/40 p-8 text-center">
+                  <Eye className="w-10 h-10 mx-auto mb-3 text-muted-foreground" />
+                  <h3 className="font-bold mb-1">Spectator Mode</h3>
+                  <p className="text-muted-foreground">
+                    You can watch the debate and vote on arguments, but you
+                    cannot send arguments.
+                  </p>
                 </div>
               ) : (
                 <>
@@ -504,20 +794,20 @@ const DebateRoom = () => {
                     </div>
                   )}
 
-                  <div className="grid grid-cols-1 md:grid-cols-[1fr_auto] gap-4 items-start">
-                    <div className="space-y-3">
-                      <textarea
-                        value={textArgument}
-                        onChange={(e) => setTextArgument(e.target.value)}
-                        placeholder={
-                          waitingForOpponent
-                            ? "Waiting for another debater to join..."
-                            : "Type your debate argument here..."
-                        }
-                        disabled={waitingForOpponent || debateEnded}
-                        className="input-base min-h-[150px] resize-none"
-                      />
+                  <div className="space-y-4">
+                    <textarea
+                      value={textArgument}
+                      onChange={(e) => setTextArgument(e.target.value)}
+                      placeholder={
+                        waitingForOpponent
+                          ? "Waiting for another debater to join..."
+                          : "Type your debate argument here..."
+                      }
+                      disabled={waitingForOpponent || debateEnded}
+                      className="input-base min-h-[150px] resize-none"
+                    />
 
+                    <div className="flex flex-col md:flex-row gap-3">
                       <button
                         onClick={sendTextArgument}
                         disabled={
@@ -525,27 +815,24 @@ const DebateRoom = () => {
                           debateEnded ||
                           !textArgument.trim()
                         }
-                        className="btn-primary w-full py-3 flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                        className="btn-primary flex-1 py-3 flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         <Send className="w-4 h-4" />
                         Send Text Argument
                       </button>
-                    </div>
 
-                    <div className="flex flex-col items-center gap-4">
                       <button
                         onClick={
                           isRecording ? handleStopSpeaking : startSpeaking
                         }
                         disabled={waitingForOpponent || debateEnded}
-                        className="px-6 py-3 rounded-xl bg-primary text-primary-foreground flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
+                        className={`px-6 py-3 rounded-xl font-semibold flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed transition ${
+                          isRecording
+                            ? "bg-red-600 text-white hover:bg-red-700"
+                            : "bg-secondary hover:bg-secondary/80"
+                        }`}
                       >
-                        {waitingForOpponent ? (
-                          <>
-                            <Mic className="w-5 h-5" />
-                            Waiting
-                          </>
-                        ) : isRecording ? (
+                        {isRecording ? (
                           <>
                             <MicOff className="w-5 h-5" />
                             Stop Speech
@@ -557,70 +844,103 @@ const DebateRoom = () => {
                           </>
                         )}
                       </button>
-
-                      <VoiceVisualizer level={level} active={isRecording} />
                     </div>
-                  </div>
 
-                  <div className="mt-4 min-h-[80px] p-4 bg-secondary rounded-lg text-left text-sm">
-                    {transcription ||
-                      "Speech transcription will appear here..."}
-                  </div>
+                    <div className="rounded-2xl border border-border bg-secondary/40 p-4">
+                      <div className="flex items-center justify-between gap-3 mb-3">
+                        <div className="flex items-center gap-2">
+                          <Activity className="w-4 h-4 text-primary" />
+                          <p className="font-semibold text-sm">
+                            Live Speech Capture
+                          </p>
+                        </div>
 
-                  {error && (
-                    <div className="text-red-500 mt-2 text-sm text-center">
-                      {error}
+                        <VoiceVisualizer level={level} active={isRecording} />
+                      </div>
+
+                      <div className="min-h-[90px] rounded-xl bg-background p-4 text-sm text-muted-foreground">
+                        {speechBuffer ||
+                          transcription ||
+                          "Speech transcription will appear here..."}
+                      </div>
                     </div>
-                  )}
+
+                    {error && (
+                      <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 text-red-700 p-3 text-sm">
+                        <AlertCircle className="w-4 h-4 mt-0.5" />
+                        <span>{error}</span>
+                      </div>
+                    )}
+                  </div>
                 </>
               )}
             </div>
           </div>
 
-          <div className="card-base p-4 max-h-[70vh] overflow-y-auto">
-            <h2 className="text-lg font-bold mb-3">Debate Transcript</h2>
+          <div className="card-base p-4 max-h-[78vh] overflow-y-auto">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-lg font-bold">Debate Transcript</h2>
+              <span className="text-xs px-2 py-1 rounded-full bg-secondary text-muted-foreground">
+                {messages.length} items
+              </span>
+            </div>
 
-            {messages.length === 0 && (
-              <p className="text-muted-foreground text-sm">
+            {messages.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-border p-6 text-center text-muted-foreground text-sm">
                 No arguments yet. Once debaters speak or type, transcripts will
                 appear here.
-              </p>
-            )}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {messages.map((msg) => {
+                  const isDebaterA = msg.author === "Debater A";
 
-            <div className="space-y-3">
-              {messages.map((msg) => (
-                <div key={msg.id} className="p-3 rounded-lg bg-secondary">
-                  <div className="flex justify-between items-center mb-1">
-                    <span className="text-xs text-muted-foreground">
-                      {msg.author} •{" "}
-                      {new Date(msg.timestamp).toLocaleTimeString()}
-                    </span>
+                  return (
+                    <div
+                      key={msg.id}
+                      className={`p-4 rounded-2xl border ${
+                        isDebaterA
+                          ? "bg-primary/5 border-primary/15"
+                          : "bg-secondary/60 border-border"
+                      }`}
+                    >
+                      <div className="flex justify-between items-start gap-3 mb-2">
+                        <div>
+                          <span className="text-sm font-bold">
+                            {msg.author}
+                          </span>
+                          <p className="text-xs text-muted-foreground">
+                            {new Date(msg.timestamp).toLocaleTimeString()}
+                          </p>
+                        </div>
 
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={() => voteMessage(msg.id, 1)}
-                        className="p-1 rounded bg-primary/10"
-                      >
-                        <ThumbsUp className="w-4 h-4" />
-                      </button>
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => voteMessage(msg.id, 1)}
+                            className="p-1.5 rounded-lg bg-green-100 text-green-700 hover:bg-green-200"
+                          >
+                            <ThumbsUp className="w-4 h-4" />
+                          </button>
 
-                      <span className="text-sm font-semibold w-6 text-center">
-                        {msg.votes}
-                      </span>
+                          <span className="text-sm font-semibold w-6 text-center">
+                            {msg.votes}
+                          </span>
 
-                      <button
-                        onClick={() => voteMessage(msg.id, -1)}
-                        className="p-1 rounded bg-destructive/10"
-                      >
-                        <ThumbsDown className="w-4 h-4" />
-                      </button>
+                          <button
+                            onClick={() => voteMessage(msg.id, -1)}
+                            className="p-1.5 rounded-lg bg-red-100 text-red-700 hover:bg-red-200"
+                          >
+                            <ThumbsDown className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <p className="text-sm leading-relaxed">{msg.text}</p>
                     </div>
-                  </div>
-
-                  <p className="text-sm">{msg.text}</p>
-                </div>
-              ))}
-            </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       </div>
