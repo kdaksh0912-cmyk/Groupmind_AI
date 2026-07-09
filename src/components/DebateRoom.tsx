@@ -22,13 +22,18 @@ import {
 } from "lucide-react";
 import VoiceVisualizer from "./VoiceVisualizer";
 import { getCurrentUser } from "@/lib/authService";
+import { submitArgument } from "@/lib/scoringService";
 
 const SOCKET_URL =
   window.location.hostname === "localhost"
     ? "http://localhost:5001"
     : `http://${window.location.hostname}:5001`;
 
-const socket = io(SOCKET_URL);
+const socket = io(SOCKET_URL, {
+  auth: {
+    token: localStorage.getItem("authToken"),
+  },
+});
 
 interface DebateMeta {
   id: string;
@@ -40,6 +45,7 @@ interface DebateMeta {
   durationMinutes?: number;
   createdAt?: string;
   startedAt?: string;
+  status?: "pending" | "active" | "completed";
 }
 
 interface DebateMessage {
@@ -48,6 +54,16 @@ interface DebateMessage {
   author: string;
   timestamp: number;
   votes: number;
+  aiScore?: number;
+  aiFeedback?: string;
+  aiScores?: {
+    logic_score?: number;
+    evidence_score?: number;
+    tone_score?: number;
+    persuasiveness_score?: number;
+    overall_score?: number;
+    feedback?: string;
+  };
 }
 
 type Role = "debater_A" | "debater_B" | "spectator";
@@ -81,9 +97,19 @@ const DebateRoom = () => {
   const streamRef = useRef<MediaStream | null>(null);
   const recordingRef = useRef<boolean>(false);
   const bannerTimeoutRef = useRef<number | null>(null);
+  const debateRef = useRef<DebateMeta | null>(debate);
+  const messagesRef = useRef<DebateMessage[]>([]);
 
   const currentUser = getCurrentUser();
   const userEmail = currentUser?.email || "";
+
+  useEffect(() => {
+    debateRef.current = debate;
+  }, [debate]);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
 
   const debaters = debate?.debaters || [];
   const spectators = debate?.spectators || [];
@@ -92,7 +118,8 @@ const DebateRoom = () => {
   const isCreator = debate?.createdBy === userEmail;
   const isDebater = role !== "spectator";
   const waitingForOpponent = isDebater && debaterCount < 2;
-  const debateStarted = Boolean(debate?.startedAt) && debaterCount >= 2;
+  const debateStarted =
+    debate?.status === "active" || (Boolean(debate?.startedAt) && debaterCount >= 2);
   const debateEnded = timeLeft === 0;
 
   const currentUserDebaterLabel =
@@ -187,9 +214,10 @@ const DebateRoom = () => {
 
   const saveDebateToHistory = (
     endedDebate: DebateMeta,
-    finalMessages: DebateMessage[]
+    finalMessages: DebateMessage[],
+    endedReason: "manual" | "timeout" | "ended" = "ended"
   ) => {
-    if (!userEmail) return;
+    if (!userEmail || !endedDebate?.id) return;
 
     const wasInvolved =
       endedDebate.createdBy === userEmail ||
@@ -207,31 +235,101 @@ const DebateRoom = () => {
 
     if (alreadyExists) return;
 
+    const myRoleLabel = currentUserDebaterLabel;
+
+    const userMessages = finalMessages.filter(
+      (msg) => msg.author === myRoleLabel || msg.author === "You"
+    );
+
+    const opponentMessages = finalMessages.filter(
+      (msg) => msg.author !== myRoleLabel && msg.author !== "You"
+    );
+
+    const getMessageScore = (msg: DebateMessage) =>
+      msg.aiScore ||
+      msg.aiScores?.overall_score ||
+      msg.votes ||
+      0;
+
+    const userTotalScore = userMessages.reduce(
+      (total, msg) => total + getMessageScore(msg),
+      0
+    );
+
+    const opponentTotalScore = opponentMessages.reduce(
+      (total, msg) => total + getMessageScore(msg),
+      0
+    );
+
+    const finalScore = Math.round(userTotalScore);
+
+    let result: "Won" | "Lost" | "Practice" = "Practice";
+
+    if (userMessages.length > 0 && opponentMessages.length > 0) {
+      if (userTotalScore > opponentTotalScore) result = "Won";
+      else if (userTotalScore < opponentTotalScore) result = "Lost";
+      else result = "Practice";
+    }
+
+    const average = (values: number[]) =>
+      values.length > 0
+        ? Math.round(values.reduce((a, b) => a + b, 0) / values.length)
+        : 0;
+
+    const logicAvg = average(
+      userMessages.map((msg) => msg.aiScores?.logic_score || 0).filter(Boolean)
+    );
+
+    const evidenceAvg = average(
+      userMessages.map((msg) => msg.aiScores?.evidence_score || 0).filter(Boolean)
+    );
+
+    const toneAvg = average(
+      userMessages.map((msg) => msg.aiScores?.tone_score || 0).filter(Boolean)
+    );
+
+    const persuasiveAvg = average(
+      userMessages
+        .map((msg) => msg.aiScores?.persuasiveness_score || 0)
+        .filter(Boolean)
+    );
+
     const historyItem = {
       id: endedDebate.id,
-      topic: endedDebate.title,
+      topic: endedDebate.title || "Untitled Debate",
       date: new Date().toISOString(),
-      result: "Practice",
+      result,
       opponent:
         endedDebate.debaters && endedDebate.debaters.length >= 2
-          ? "Another Debater"
+          ? endedDebate.debaters.find((email) => email !== userEmail) ||
+            "Another Debater"
           : "No opponent",
-      finalScore: finalMessages.reduce(
-        (total, msg) => total + (msg.votes || 0),
-        0
-      ),
+      finalScore,
       rounds: [
         { name: "Opening", scoreA: 0, scoreB: 0 },
         { name: "Rebuttal", scoreA: 0, scoreB: 0 },
         { name: "Closing", scoreA: 0, scoreB: 0 },
       ],
       aiScores: {
-        logic: 0,
-        evidence: 0,
-        tone: 0,
-        persuasiveness: 0,
+        logic: logicAvg,
+        evidence: evidenceAvg,
+        tone: toneAvg,
+        persuasiveness: persuasiveAvg,
       },
       userEmail,
+      endedReason,
+      totalArguments: finalMessages.length,
+      role: currentUserDebaterLabel,
+      messages: finalMessages.map((msg) => ({
+        id: msg.id,
+        text: msg.text,
+        author: msg.author,
+        timestamp: msg.timestamp,
+        votes: msg.votes || 0,
+        aiScore: msg.aiScore || msg.aiScores?.overall_score || 0,
+        aiFeedback: msg.aiFeedback || msg.aiScores?.feedback || "",
+        aiScores: msg.aiScores || null,
+      })),
     };
 
     localStorage.setItem(
@@ -393,36 +491,11 @@ const DebateRoom = () => {
   useEffect(() => {
     if (!debate) return;
 
-    const durationMinutes = debate.durationMinutes || 5;
-
     if (!debate.startedAt || debaterCount < 2) {
+      const durationMinutes = debate.durationMinutes || 1;
       setTimeLeft(durationMinutes * 60);
-      return;
     }
-
-    const updateTimer = () => {
-      const startTime = new Date(debate.startedAt as string).getTime();
-      const endTime = startTime + durationMinutes * 60 * 1000;
-
-      const remainingSeconds = Math.max(
-        0,
-        Math.ceil((endTime - Date.now()) / 1000)
-      );
-
-      setTimeLeft(remainingSeconds);
-
-      if (remainingSeconds <= 0) {
-        stopSpeaking();
-        setError("Debate time is over.");
-      }
-    };
-
-    updateTimer();
-
-    const interval = setInterval(updateTimer, 1000);
-
-    return () => clearInterval(interval);
-  }, [debate?.startedAt, debate?.durationMinutes, debaterCount]);
+  }, [debate?.id, debate?.durationMinutes, debate?.startedAt, debaterCount]);
 
   useEffect(() => {
     if (!topicId) return;
@@ -480,21 +553,88 @@ const DebateRoom = () => {
     });
 
     socket.on("debates_update", (updatedDebates: DebateMeta[]) => {
-      const updatedRoom = updatedDebates.find((item) => item.id === topicId);
+      const updatedRoom = updatedDebates.find(
+        (item) => String(item.id) === String(topicId)
+      );
 
       if (updatedRoom) {
-        setDebate(updatedRoom);
+        setDebate((previous) => ({
+          ...(previous || {}),
+          ...updatedRoom,
+          debaters: updatedRoom.debaters || previous?.debaters || [],
+          spectators: updatedRoom.spectators || previous?.spectators || [],
+          startedAt: updatedRoom.startedAt || previous?.startedAt,
+          status: updatedRoom.status || previous?.status,
+        }));
       }
     });
 
     socket.on(
+      "debate_started",
+      (data: {
+        debateId: string;
+        debate?: DebateMeta;
+        startedAt?: string;
+        durationMinutes?: number;
+      }) => {
+        if (String(data.debateId) !== String(topicId)) return;
+
+        setDebate((previous) => ({
+          ...(previous || {}),
+          ...(data.debate || {}),
+          id: previous?.id || data.debateId,
+          title: data.debate?.title || previous?.title || "Live Debate",
+          description: data.debate?.description || previous?.description || "",
+          debaters: data.debate?.debaters || previous?.debaters || [],
+          spectators: data.debate?.spectators || previous?.spectators || [],
+          durationMinutes:
+            data.durationMinutes ||
+            data.debate?.durationMinutes ||
+            previous?.durationMinutes ||
+            1,
+          startedAt:
+            data.startedAt || data.debate?.startedAt || new Date().toISOString(),
+          status: "active",
+        }));
+      }
+    );
+
+    socket.on(
+      "timer_update",
+      (data: {
+        remainingSeconds: number;
+        totalSeconds: number;
+        isActive: boolean;
+      }) => {
+        if (typeof data.remainingSeconds === "number") {
+          setTimeLeft(data.remainingSeconds);
+        }
+
+        if (data.remainingSeconds <= 0) {
+          stopSpeaking();
+          setError("Debate time is over.");
+        }
+      }
+    );
+
+    socket.on(
       "debate_ended",
       (data: {
-        debate: DebateMeta;
-        messages: DebateMessage[];
-        reason: "manual" | "timeout";
+        debate?: DebateMeta;
+        messages?: DebateMessage[];
+        reason?: "manual" | "timeout" | "ended";
       }) => {
-        saveDebateToHistory(data.debate, data.messages || []);
+        const endedDebate = data.debate || debateRef.current;
+        const endedMessages = data.messages || messagesRef.current || [];
+
+        if (endedDebate) {
+          saveDebateToHistory(
+            endedDebate,
+            endedMessages,
+            data.reason || "ended"
+          );
+        }
+
         stopSpeaking();
 
         if (data.reason === "timeout") {
@@ -535,6 +675,8 @@ const DebateRoom = () => {
       socket.off("speech_error");
       socket.off("speech_disconnected");
       socket.off("debates_update");
+      socket.off("debate_started");
+      socket.off("timer_update");
       socket.off("debate_ended");
       socket.off("left_debate");
       socket.off("room_error");
@@ -554,19 +696,47 @@ const DebateRoom = () => {
     return "User";
   };
 
-  const sendMessageToDebate = (text: string) => {
+  const sendMessageToDebate = async (text: string) => {
     if (!topicId) return;
 
     const cleanText = text.trim();
 
     if (!cleanText) return;
 
+    let messageId = Date.now().toString();
+    let aiScore: number | undefined;
+    let aiFeedback: string | undefined;
+    let aiScores: DebateMessage["aiScores"] | undefined;
+
+    try {
+      if (cleanText.length >= 10) {
+        const scoringResult = await submitArgument(
+          topicId,
+          cleanText,
+          debate?.title || "",
+          "mock"
+        );
+
+        messageId = scoringResult?.messageId || messageId;
+        aiScores = scoringResult?.scores;
+
+        aiScore = scoringResult?.scores?.overall_score;
+        aiFeedback = scoringResult?.scores?.feedback;
+      }
+    } catch (error) {
+      console.error("AI scoring failed:", error);
+      aiFeedback = "AI scoring failed, but your argument was still submitted.";
+    }
+
     const message: DebateMessage = {
-      id: Date.now().toString(),
+      id: messageId,
       text: cleanText,
       author: getAuthorName(),
       timestamp: Date.now(),
       votes: 0,
+      aiScore,
+      aiFeedback,
+      aiScores,
     };
 
     socket.emit("send_message", {
@@ -936,6 +1106,23 @@ const DebateRoom = () => {
                       </div>
 
                       <p className="text-sm leading-relaxed">{msg.text}</p>
+
+                      {msg.aiScore !== undefined && (
+                        <div className="mt-3 rounded-xl border border-blue-200 bg-blue-50 p-3 text-sm text-blue-800">
+                          <p className="font-semibold">AI Score: {Math.round(msg.aiScore)}/100</p>
+
+                          {msg.aiScores && (
+                            <div className="grid grid-cols-2 gap-2 mt-2 text-xs">
+                              <span>Logic: {msg.aiScores.logic_score ?? 0}</span>
+                              <span>Evidence: {msg.aiScores.evidence_score ?? 0}</span>
+                              <span>Tone: {msg.aiScores.tone_score ?? 0}</span>
+                              <span>Persuasive: {msg.aiScores.persuasiveness_score ?? 0}</span>
+                            </div>
+                          )}
+
+                          {msg.aiFeedback && <p className="mt-2">{msg.aiFeedback}</p>}
+                        </div>
+                      )}
                     </div>
                   );
                 })}

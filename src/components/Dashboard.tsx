@@ -22,7 +22,11 @@ const SOCKET_URL =
     ? "http://localhost:5001"
     : `http://${window.location.hostname}:5001`;
 
-const socket = io(SOCKET_URL);
+const socket = io(SOCKET_URL, {
+  auth: {
+    token: localStorage.getItem("authToken"),
+  },
+});
 
 interface Debate {
   id: string;
@@ -163,10 +167,7 @@ const Dashboard = ({ userName }: DashboardProps) => {
 
     if (!confirmDelete) return;
 
-    socket.emit("delete_debate", {
-      debateId: id,
-      userEmail,
-    });
+    socket.emit("delete_debate", { debateId: id });
   };
 
   const leaveDebate = (id: string) => {
@@ -353,7 +354,6 @@ const Dashboard = ({ userName }: DashboardProps) => {
               const totalJoined =
                 debate.debaters.length + debate.spectators.length;
               const roomFull = debate.debaters.length >= 2 && !joinedAsDebater;
-              const canDelete = debate.createdBy === userEmail;
               const isWaiting = debate.debaters.length < 2;
               const isCreator = debate.createdBy === userEmail;
 
@@ -371,9 +371,9 @@ const Dashboard = ({ userName }: DashboardProps) => {
                   className="card-base p-6 group hover:-translate-y-1 hover:shadow-xl transition-all duration-300"
                   style={{ animationDelay: `${index * 0.05}s` }}
                 >
-                  <div className="flex justify-between gap-4 mb-5">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2 mb-3">
+                  <div className="flex items-start justify-between gap-3 mb-5">
+                    <div className="space-y-2 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
                         {getStatusBadge(debate)}
 
                         {isCreator && (
@@ -384,22 +384,24 @@ const Dashboard = ({ userName }: DashboardProps) => {
                         )}
                       </div>
 
-                      <h3 className="text-xl font-bold mb-2 line-clamp-2">
-                        {debate.title}
-                      </h3>
+                      <div>
+                        <h3 className="text-xl font-bold mb-2 line-clamp-2">
+                          {debate.title}
+                        </h3>
 
-                      <p className="text-muted-foreground text-sm line-clamp-3 min-h-[60px]">
-                        {debate.description || "Live 1v1 AI debate room"}
-                      </p>
+                        <p className="text-muted-foreground text-sm line-clamp-3 min-h-[60px]">
+                          {debate.description || "Live 1v1 AI debate room"}
+                        </p>
+                      </div>
                     </div>
 
-                    {canDelete && (
+                    {isCreator && (
                       <button
                         onClick={() => deleteDebate(debate.id)}
-                        className="h-10 w-10 shrink-0 flex items-center justify-center rounded-xl bg-red-100 text-red-600 hover:bg-red-200 transition"
-                        title="Delete room"
+                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-red-200 bg-red-50 text-red-600 transition hover:bg-red-100 hover:text-red-700"
+                        title="Delete debate"
                       >
-                        <Trash2 size={18} />
+                        <Trash2 className="h-4 w-4" />
                       </button>
                     )}
                   </div>

@@ -1,8 +1,25 @@
 const http = require("http");
+const express = require("express");
+const cors = require("cors");
+const bcrypt = require("bcryptjs");
+const jwt = require("jsonwebtoken");
 const { Server } = require("socket.io");
 const WebSocket = require("ws");
 
-const server = http.createServer();
+const app = express();
+
+app.use(cors({
+  origin: "*",
+  methods: ["GET", "POST", "PUT", "DELETE"],
+  allowedHeaders: ["Content-Type", "Authorization"],
+}));
+
+app.use(express.json());
+
+const JWT_SECRET = "groupmind_demo_secret_key";
+let users = [];
+
+const server = http.createServer(app);
 
 const io = new Server(server, {
   cors: {
@@ -16,6 +33,212 @@ let debateMessages = {};
 let userVotes = {};
 let activeSpeechConnections = {};
 let debateTimers = {};
+
+app.get("/", (req, res) => {
+  res.json({
+    success: true,
+    message: "GroupMind backend is running",
+  });
+});
+
+app.post("/auth/signup", async (req, res) => {
+  try {
+    const { name, email, password } = req.body;
+
+    if (!name || !email || !password) {
+      return res.status(400).json({
+        success: false,
+        message: "Name, email, and password are required.",
+      });
+    }
+
+    const existingUser = users.find(
+      (user) => user.email.toLowerCase() === email.toLowerCase()
+    );
+
+    if (existingUser) {
+      return res.status(409).json({
+        success: false,
+        message: "User already exists.",
+      });
+    }
+
+    const hashedPassword = await bcrypt.hash(password, 10);
+
+    const newUser = {
+      userId: Date.now(),
+      name,
+      email,
+      password: hashedPassword,
+      role: "user",
+      tier: "free",
+    };
+
+    users.push(newUser);
+
+    const token = jwt.sign(
+      {
+        userId: newUser.userId,
+        email: newUser.email,
+        role: newUser.role,
+      },
+      JWT_SECRET,
+      { expiresIn: "2h" }
+    );
+
+    res.status(201).json({
+      success: true,
+      message: "Account created successfully.",
+      data: {
+        userId: newUser.userId,
+        name: newUser.name,
+        email: newUser.email,
+        role: newUser.role,
+        tier: newUser.tier,
+        token,
+      },
+    });
+  } catch (error) {
+    console.error("Signup error:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Failed to create account. Please try again.",
+    });
+  }
+});
+
+app.post("/auth/login", async (req, res) => {
+  try {
+    const { email, password } = req.body;
+
+    const user = users.find(
+      (item) => item.email.toLowerCase() === email.toLowerCase()
+    );
+
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid email or password.",
+      });
+    }
+
+    const passwordMatch = await bcrypt.compare(password, user.password);
+
+    if (!passwordMatch) {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid email or password.",
+      });
+    }
+
+    const token = jwt.sign(
+      {
+        userId: user.userId,
+        email: user.email,
+        role: user.role,
+      },
+      JWT_SECRET,
+      { expiresIn: "2h" }
+    );
+
+    res.json({
+      success: true,
+      message: "Login successful.",
+      data: {
+        userId: user.userId,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        tier: user.tier,
+        token,
+      },
+    });
+  } catch (error) {
+    console.error("Login error:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Login failed. Please try again.",
+    });
+  }
+});
+
+app.get("/auth/me", (req, res) => {
+  const authHeader = req.headers.authorization;
+
+  if (!authHeader) {
+    return res.status(401).json({
+      success: false,
+      message: "No token provided.",
+    });
+  }
+
+  const token = authHeader.split(" ")[1];
+
+  try {
+    const decoded = jwt.verify(token, JWT_SECRET);
+
+    const user = users.find((item) => item.userId === decoded.userId);
+
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: "User not found.",
+      });
+    }
+
+    res.json({
+      success: true,
+      data: {
+        userId: user.userId,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        tier: user.tier,
+      },
+    });
+  } catch {
+    res.status(401).json({
+      success: false,
+      message: "Invalid or expired token.",
+    });
+  }
+});
+
+app.post("/auth/verify-token", (req, res) => {
+  const authHeader = req.headers.authorization;
+
+  if (!authHeader) {
+    return res.status(401).json({
+      success: false,
+      message: "No token provided.",
+    });
+  }
+
+  const token = authHeader.split(" ")[1];
+
+  try {
+    jwt.verify(token, JWT_SECRET);
+
+    res.json({
+      success: true,
+      message: "Token is valid.",
+    });
+  } catch {
+    res.status(401).json({
+      success: false,
+      message: "Invalid token.",
+    });
+  }
+});
+
+app.put("/auth/password", async (req, res) => {
+  res.json({
+    success: true,
+    message: "Password change route available for demo.",
+  });
+});
 
 function addReply(list, parentId, reply) {
   for (const msg of list) {

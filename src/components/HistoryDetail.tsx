@@ -36,6 +36,23 @@ interface DebateHistory {
   endedReason?: "manual" | "timeout" | "ended";
   totalArguments?: number;
   role?: "Debater A" | "Debater B" | "Spectator";
+  messages?: {
+    id: string;
+    text: string;
+    author: string;
+    timestamp: number;
+    votes: number;
+    aiScore?: number;
+    aiFeedback?: string;
+    aiScores?: {
+      logic_score?: number;
+      evidence_score?: number;
+      tone_score?: number;
+      persuasiveness_score?: number;
+      overall_score?: number;
+      feedback?: string;
+    } | null;
+  }[];
 }
 
 interface HistoryDetailProps {
@@ -269,78 +286,7 @@ const HistoryDetail = ({ debate, onBack }: HistoryDetailProps) => {
           </div>
         </div>
 
-        <div className="grid lg:grid-cols-2 gap-8">
-          <div className="card-base overflow-hidden">
-            <div className="p-5 border-b border-border">
-              <h2 className="font-display font-semibold text-xl">
-                Round Summary
-              </h2>
-              <p className="text-sm text-muted-foreground mt-1">
-                Breakdown of debate rounds and scoring.
-              </p>
-            </div>
-
-            <div className="divide-y divide-border">
-              {debate.rounds.map((round, index) => {
-                const userWonRound = round.scoreA > round.scoreB;
-                const userLostRound = round.scoreA < round.scoreB;
-
-                return (
-                  <div key={index} className="p-5">
-                    <div className="flex items-center justify-between gap-4 mb-4">
-                      <div>
-                        <h3 className="font-bold">{round.name}</h3>
-                        <p className="text-sm text-muted-foreground">
-                          Round {index + 1}
-                        </p>
-                      </div>
-
-                      <span
-                        className={`px-3 py-1 rounded-full text-xs font-semibold ${
-                          userWonRound
-                            ? "bg-green-100 text-green-700"
-                            : userLostRound
-                            ? "bg-red-100 text-red-700"
-                            : "bg-secondary text-muted-foreground"
-                        }`}
-                      >
-                        {userWonRound
-                          ? "Won Round"
-                          : userLostRound
-                          ? "Lost Round"
-                          : "Tied"}
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-4">
-                      <div className="rounded-2xl bg-secondary/70 p-4 text-center">
-                        <p className="text-xs text-muted-foreground mb-1">
-                          You
-                        </p>
-                        <p className="text-2xl font-bold">
-                          {round.scoreA || 0}
-                        </p>
-                      </div>
-
-                      <span className="text-muted-foreground font-semibold">
-                        vs
-                      </span>
-
-                      <div className="rounded-2xl bg-secondary/70 p-4 text-center">
-                        <p className="text-xs text-muted-foreground mb-1">
-                          Opponent
-                        </p>
-                        <p className="text-2xl font-bold">
-                          {round.scoreB || 0}
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
+        <div className="grid grid-cols-1 gap-8">
           <div className="card-base p-6">
             <h2 className="font-display font-semibold text-xl mb-2">
               AI Score Breakdown
@@ -391,15 +337,79 @@ const HistoryDetail = ({ debate, onBack }: HistoryDetailProps) => {
               })}
             </div>
           </div>
+
+          <div className="card-base p-6">
+            <div className="flex items-center justify-between mb-5">
+              <div>
+                <h2 className="text-xl font-bold">Debate Arguments</h2>
+                <p className="text-muted-foreground text-sm">
+                  Full transcript saved from this debate.
+                </p>
+              </div>
+
+              <span className="text-xs px-3 py-1 rounded-full bg-secondary text-muted-foreground">
+                {debate.messages?.length || 0} items
+              </span>
+            </div>
+
+            {!debate.messages || debate.messages.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-border p-8 text-center text-muted-foreground">
+                No saved arguments for this debate.
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {debate.messages.map((msg) => (
+                  <div
+                    key={msg.id}
+                    className="rounded-2xl border border-border bg-secondary/40 p-4"
+                  >
+                    <div className="flex items-start justify-between gap-4 mb-2">
+                      <div>
+                        <p className="font-bold">{msg.author}</p>
+                        <p className="text-xs text-muted-foreground">
+                          {new Date(msg.timestamp).toLocaleTimeString([], {
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })}
+                        </p>
+                      </div>
+
+                      <div className="text-sm font-semibold text-muted-foreground">
+                        Votes: {msg.votes || 0}
+                      </div>
+                    </div>
+
+                    <p className="text-sm leading-relaxed">{msg.text}</p>
+
+                    {msg.aiScore !== undefined && msg.aiScore > 0 && (
+                      <div className="mt-3 rounded-xl border border-blue-200 bg-blue-50 p-3 text-sm text-blue-800">
+                        <p className="font-semibold">
+                          AI Score: {Math.round(msg.aiScore)}/100
+                        </p>
+
+                        {msg.aiScores && (
+                          <div className="grid grid-cols-2 gap-2 mt-2 text-xs">
+                            <span>Logic: {msg.aiScores.logic_score ?? 0}</span>
+                            <span>
+                              Evidence: {msg.aiScores.evidence_score ?? 0}
+                            </span>
+                            <span>Tone: {msg.aiScores.tone_score ?? 0}</span>
+                            <span>
+                              Persuasive: {msg.aiScores.persuasiveness_score ?? 0}
+                            </span>
+                          </div>
+                        )}
+
+                        {msg.aiFeedback && <p className="mt-2">{msg.aiFeedback}</p>}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
 
-        <div className="mt-8 rounded-2xl border border-border bg-secondary/40 p-5">
-          <p className="text-sm text-muted-foreground">
-            This page currently shows saved summary data. Later, we can also
-            save the full transcript messages into history and show the actual
-            argument-by-argument debate here.
-          </p>
-        </div>
       </div>
     </div>
   );

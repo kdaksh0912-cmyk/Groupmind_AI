@@ -11,6 +11,7 @@ import {
   Search,
   Crown,
 } from "lucide-react";
+import { getAuthHeader } from "@/lib/authService";
 
 interface StoredUser {
   name: string;
@@ -47,6 +48,11 @@ interface LeaderboardEntry {
   winRate: number;
 }
 
+const API_BASE_URL =
+  window.location.hostname === "localhost"
+    ? "http://localhost:5001/api"
+    : `http://${window.location.hostname}:5001/api`;
+
 const Leaderboard = () => {
   const [filter, setFilter] = useState("all");
   const [searchTerm, setSearchTerm] = useState("");
@@ -70,84 +76,35 @@ const Leaderboard = () => {
   };
 
   useEffect(() => {
-    const users: StoredUser[] = JSON.parse(
-      localStorage.getItem("users") || "[]"
-    );
+    const loadLeaderboard = async () => {
+      try {
+        const response = await fetch(`${API_BASE_URL}/leaderboard`, {
+          headers: {
+            ...getAuthHeader(),
+          },
+        });
 
-    const entries: LeaderboardEntry[] = users
-      .map((user) => {
-        const savedStats: UserStats = JSON.parse(
-          localStorage.getItem(`stats_${user.email}`) || "{}"
+        const data = await response.json();
+
+        if (!response.ok || !data.success) {
+          throw new Error(data.message || "Failed to load leaderboard");
+        }
+
+        const entries: LeaderboardEntry[] = data.data.map(
+          (entry: LeaderboardEntry, index: number) => ({
+            ...entry,
+            rank: index + 1,
+          })
         );
 
-        const history: DebateHistory[] = JSON.parse(
-          localStorage.getItem(`history_${user.email}`) || "[]"
-        );
+        setLeaderboard(entries);
+      } catch (error) {
+        console.error("Leaderboard load failed:", error);
+        setLeaderboard([]);
+      }
+    };
 
-        const filteredHistory = history.filter((item) =>
-          isWithinFilter(item.date)
-        );
-
-        const historyScore = filteredHistory.reduce(
-          (total, item) => total + (item.finalScore || 0),
-          0
-        );
-
-        const historyWins = filteredHistory.filter(
-          (item) => item.result === "Won"
-        ).length;
-
-        const historyLosses = filteredHistory.filter(
-          (item) => item.result === "Lost"
-        ).length;
-
-        const historyPractice = filteredHistory.filter(
-          (item) => item.result === "Practice"
-        ).length;
-
-        const historyDebates = filteredHistory.length;
-
-        const manualScore = savedStats.points ?? savedStats.score ?? 0;
-        const manualDebates = savedStats.debates ?? 0;
-        const manualWins = savedStats.wins ?? 0;
-        const manualLosses = savedStats.losses ?? 0;
-
-        const score = historyScore + manualScore;
-        const debates = historyDebates + manualDebates;
-        const wins = historyWins + manualWins;
-        const losses = historyLosses + manualLosses;
-        const practice = historyPractice;
-
-        const completedDebates = wins + losses;
-
-        const winRate =
-          completedDebates > 0
-            ? Math.round((wins / completedDebates) * 100)
-            : 0;
-
-        return {
-          rank: 0,
-          name: user.name || user.email,
-          email: user.email,
-          score,
-          debates,
-          wins,
-          losses,
-          practice,
-          winRate,
-        };
-      })
-      .sort((a, b) => {
-        if (b.score !== a.score) return b.score - a.score;
-        if (b.winRate !== a.winRate) return b.winRate - a.winRate;
-        return b.debates - a.debates;
-      })
-      .map((entry, index) => ({
-        ...entry,
-        rank: index + 1,
-      }));
-
-    setLeaderboard(entries);
+    loadLeaderboard();
   }, [filter]);
 
   const filteredLeaderboard = leaderboard.filter((entry) => {

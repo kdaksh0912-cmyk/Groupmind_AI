@@ -38,6 +38,23 @@ interface DebateHistory {
   endedReason?: "manual" | "timeout" | "ended";
   totalArguments?: number;
   role?: "Debater A" | "Debater B" | "Spectator";
+  messages?: {
+    id: string;
+    text: string;
+    author: string;
+    timestamp: number;
+    votes: number;
+    aiScore?: number;
+    aiFeedback?: string;
+    aiScores?: {
+      logic_score?: number;
+      evidence_score?: number;
+      tone_score?: number;
+      persuasiveness_score?: number;
+      overall_score?: number;
+      feedback?: string;
+    } | null;
+  }[];
 }
 
 const HistoryList = () => {
